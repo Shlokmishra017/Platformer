@@ -42,6 +42,7 @@ class Player:
         self.scale_y = 1.0
         self.double_jump_spin = 0.0
         self.ghosts = []
+        self.invuln = 0.0
 
     def update(self, dt, level, left, right, jump_pressed, attack_pressed=False,
                dash_pressed=False, down_pressed=False):
@@ -206,6 +207,10 @@ class Player:
         self.anim += dt * (12 if abs(self.vel.x) > 20 else 0)
 
     def draw(self, surface, cam_x, theme):
+        # invulnerability blink after taking damage
+        if self.invuln > 0 and int(self.invuln * 30) % 2 == 0:
+            return
+
         # Draw Ghost Trails
         for gx, gy, gf, ga in self.ghosts:
             ghost_surf = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
@@ -514,6 +519,11 @@ class Coin:
         pygame.draw.ellipse(surface, (255, 235, 130), (x - w // 2, y - self.R + 3, w, self.R * 2 - 6))
         if w > 10:
             pygame.draw.line(surface, (255, 230, 120), (x, y - self.R + 4), (x, y + self.R - 4), 2)
+        # rotating gleam sparkle
+        gleam_angle = self.t * 6
+        gx = x + math.cos(gleam_angle) * (self.R - 3)
+        gy = y + math.sin(gleam_angle) * (self.R - 3)
+        pygame.draw.circle(surface, (255, 255, 220), (int(gx), int(gy)), 2)
 
 
 class Key:

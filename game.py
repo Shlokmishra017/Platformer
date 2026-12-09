@@ -59,6 +59,7 @@ class Game:
         self.particles = ParticleSystem()
         self.state = "start"
         self.shake = 0.0
+        self.flash = 0.0
         self.paused = False
         self.level_bonus = 0
         self.inputs = {"left": False, "right": False, "down": False, "jump": False,
@@ -197,6 +198,7 @@ class Game:
     def kill_player(self):
         self.lives -= 1
         self.shake = 0.45
+        self.flash = 0.5
         self.particles.burst(self.player.rect.centerx, self.player.rect.centery,
                              (255, 90, 90), count=26)
         self._play("die")
@@ -205,6 +207,7 @@ class Game:
             self.state = "gameover"
         else:
             self.load_level(self.level_index, keep=True)
+            self.player.invuln = 1.0
 
     def complete_level(self):
         bonus = 100 + max(0, int(LEVEL_TIME - self.time)) * 2
@@ -219,6 +222,9 @@ class Game:
     def update(self):
         dt = min(self.clock.tick(FPS) / 1000.0, 1.0 / 30.0)
         self.shake = max(0.0, self.shake - dt)
+        self.flash = max(0.0, self.flash - dt)
+        if hasattr(self, "player") and self.player.invuln > 0:
+            self.player.invuln = max(0.0, self.player.invuln - dt)
         self.particles.update(dt)
         if hasattr(self, "transition_alpha"):
             self.transition_alpha = max(0.0, self.transition_alpha - dt * 450.0)
@@ -448,7 +454,16 @@ class Game:
                 y = ty * TILE
                 c = self.level.grid[ty][tx]
                 if c == "#":
-                    pygame.draw.rect(self.screen, theme["solid"], (x, y, TILE, TILE))
+                    # subtle per-tile shade variation so slabs don't look flat
+                    shade = ((tx * 7 + ty * 13) % 5 - 2) * 6
+                    base = tuple(max(0, min(255, c + shade)) for c in theme["solid"])
+                    pygame.draw.rect(self.screen, base, (x, y, TILE, TILE))
+                    # depth: darker bottom edge
+                    edge = tuple(max(0, c - 45) for c in base)
+                    pygame.draw.rect(self.screen, edge, (x, y + TILE - 5, TILE, 5))
+                    # outline so individual tiles read as blocks
+                    outline = tuple(max(0, c - 70) for c in base)
+                    pygame.draw.rect(self.screen, outline, (x, y, TILE, TILE), 1)
                     if self.level.tile(tx, ty - 1) != 1:
                         pygame.draw.rect(self.screen, theme["solid_top"],
                                          (x, y, TILE, 9))
@@ -690,6 +705,23 @@ class Game:
             fade_surf.fill((0, 0, 0))
             fade_surf.set_alpha(int(self.transition_alpha))
             self.screen.blit(fade_surf, (0, 0))
+
+        # vignette — darkened corners focus attention on the action
+        vignette = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        cx, cy = WIDTH // 2, HEIGHT // 2
+        max_r = max(WIDTH, HEIGHT)
+        for r in range(max_r, 0, -8):
+            alpha = int(90 * (1.0 - r / max_r) ** 1.5)
+            pygame.draw.circle(vignette, (0, 0, 0, alpha), (cx, cy), r, 8)
+        self.screen.blit(vignette, (0, 0))
+
+        # damage flash — full screen tint that fades after taking damage
+        if self.flash > 0:
+            alpha = int(220 * (self.flash / 0.5))
+            flash_surf = pygame.Surface((WIDTH, HEIGHT))
+            flash_surf.fill((255, 170, 170))
+            flash_surf.set_alpha(alpha)
+            self.screen.blit(flash_surf, (0, 0))
 
         if shake_off != (0, 0):
             self.screen.blit(self.screen, shake_off)
