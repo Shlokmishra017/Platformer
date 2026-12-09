@@ -10,7 +10,41 @@ from settings import (COYOTE_TIME, DASH_COOLDOWN, DASH_SPEED, DASH_TIME, ENEMY_S
                       MAX_SPEED, PLAYER_ACCEL, PLAYER_FRICTION, SHAKE_TIME, SOLID, TILE)
 
 
+# Pre-rendered ghost trail cache
+_GHOST_CACHE = {}
+
+
+def _get_ghost_surf(w, h, alpha):
+    """Get or create a cached ghost trail surface."""
+    key = (w, h)
+    if key not in _GHOST_CACHE:
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        # Draw the base ghost silhouette
+        pygame.draw.rect(surf, (100, 180, 255, 130), (1, 6, w - 2, h - 16), border_radius=4)
+        pygame.draw.circle(surf, (160, 210, 255, 130), (w // 2, 4), 9)
+        # Pre-multiply alpha versions for common alpha values
+        _GHOST_CACHE[key] = {}
+    cache = _GHOST_CACHE[key]
+    if alpha not in cache:
+        # Create a copy with the specific alpha
+        alpha_surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        alpha_surf.blit(surf, (0, 0))
+        # Apply alpha modulation
+        alpha_surf.fill((255, 255, 255, alpha), special_flags=pygame.BLEND_RGBA_MULT)
+        cache[alpha] = alpha_surf
+    return cache[alpha]
+
+
+# Pre-computed sword angles for attack animation
+_SWORD_ANGLES = [math.radians(-150.0 + 190.0 * i / 15) for i in range(16)]
+
+
 class Player:
+    __slots__ = ('rect', 'vel', 'on_ground', 'coyote', 'jump_buffer', 'facing', 'anim',
+                 'jumped', 'prev_bottom', 'attack_timer', 'attack_cooldown', 'attacking',
+                 'dash_timer', 'dash_cooldown', 'dash_dir', 'dashing', 'can_double_jump',
+                 'wall_sliding', 'ground_pounding', 'ground_pound_landed', 'scale_x',
+                 'scale_y', 'double_jump_spin', 'ghosts', 'invuln', 'fall_vel')
     W, H = 30, 40
     SWORD_LEN = 21
     ATTACK_TIME = 0.26
@@ -43,6 +77,7 @@ class Player:
         self.double_jump_spin = 0.0
         self.ghosts = []
         self.invuln = 0.0
+        self.fall_vel = 0.0
 
     def update(self, dt, level, left, right, jump_pressed, attack_pressed=False,
                dash_pressed=False, down_pressed=False):
@@ -211,13 +246,12 @@ class Player:
         if self.invuln > 0 and int(self.invuln * 30) % 2 == 0:
             return
 
-        # Draw Ghost Trails
+        # Draw Ghost Trails (cached)
         for gx, gy, gf, ga in self.ghosts:
-            ghost_surf = pygame.Surface((self.W, self.H), pygame.SRCALPHA)
-            # Draw a simplified glowing silhouette
-            pygame.draw.rect(ghost_surf, (100, 180, 255, int(130 * ga)), (1, 6, self.W - 2, self.H - 16), border_radius=4)
-            pygame.draw.circle(ghost_surf, (160, 210, 255, int(130 * ga)), (self.W // 2, 4), 9)
-            surface.blit(ghost_surf, (gx - cam_x, gy))
+            alpha = int(130 * ga)
+            if alpha > 0:
+                ghost_surf = _get_ghost_surf(self.W, self.H, alpha)
+                surface.blit(ghost_surf, (gx - cam_x, gy))
 
         # Create temporary surface for Player drawing
         # standard W=30, H=40. Let's make the canvas 90x90 to allow sword/legs extension
@@ -263,10 +297,12 @@ class Player:
         hy = y + 14
         if self.attack_timer > 0:
             p = 1.0 - self.attack_timer / self.ATTACK_TIME
-            ang = -150.0 + 190.0 * p
+            idx = int(p * 15)
+            if idx >= 16:
+                idx = 15
+            rad = _SWORD_ANGLES[idx]
         else:
-            ang = -70.0
-        rad = math.radians(ang)
+            rad = math.radians(-70.0)
         dx, dy = math.cos(rad), math.sin(rad)
         tip = (hx + dx * self.SWORD_LEN * facing, hy + dy * self.SWORD_LEN)
         handle = (hx - dx * 6 * facing, hy - dy * 6)
@@ -321,6 +357,7 @@ class Player:
 
 
 class Walker:
+    __slots__ = ('rect', 'vel', 't')
     W, H = 36, 30
 
     def __init__(self, x, y):
@@ -380,6 +417,7 @@ class Walker:
 
 
 class Flyer:
+    __slots__ = ('base', 't', 'rect')
     W, H = 40, 28
 
     def __init__(self, cx, cy):
@@ -430,6 +468,8 @@ def _star_points(cx, cy, outer, inner, rot=0.0):
 
 
 class Star:
+    __slots__ = ('cx', 'cy', 't', 'rect', 'taken')
+
     def __init__(self, cx, cy):
         self.cx = cx
         self.cy = cy
@@ -457,6 +497,7 @@ class Star:
 
 
 class Fireball:
+    __slots__ = ('rect', 'dir', 't', 'life')
     W, H = 18, 18
 
     def __init__(self, x, y, dir_x):
@@ -497,6 +538,7 @@ class Fireball:
 
 
 class Coin:
+    __slots__ = ('cx', 'cy', 't', 'rect', 'taken')
     R = 11
 
     def __init__(self, cx, cy):
@@ -527,6 +569,8 @@ class Coin:
 
 
 class Key:
+    __slots__ = ('cx', 'cy', 't', 'rect', 'taken')
+
     def __init__(self, cx, cy):
         self.cx = cx
         self.cy = cy
@@ -549,6 +593,8 @@ class Key:
 
 
 class Door:
+    __slots__ = ('rect', 'opened')
+
     def __init__(self, tile_list):
         xs = [t[0] for t in tile_list]
         ys = [t[1] for t in tile_list]
@@ -575,6 +621,8 @@ class Door:
 
 
 class Flag:
+    __slots__ = ('cx', 'cy', 't', 'rect')
+
     def __init__(self, cx, cy):
         self.cx = cx
         self.cy = cy
@@ -598,6 +646,7 @@ class Flag:
 class MovingPlatform:
     """A platform that patrols a short path and carries the player.
     axis 'x' slides side to side; axis 'y' works like a lift."""
+    __slots__ = ('rect', 'sx', 'sy', 'x', 'y', 'axis', 'dist', 'speed', 'dir', 'dx', 'dy')
     H = 16
 
     def __init__(self, x, y, w, axis, dist, speed):
@@ -671,6 +720,7 @@ class MovingPlatform:
 class FallingPlank:
     """A one-way plank that shakes and drops after being stood on too long,
     then respawns after a short delay."""
+    __slots__ = ('rect', 'ox', 'oy', 'stand_time', 'state_timer', 'vel', 'state', 'dx', 'dy', 't')
     H = 16
 
     def __init__(self, x, y, w):

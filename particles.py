@@ -4,7 +4,32 @@ import random
 import pygame
 
 
+# Pre-rendered particle cache: (size, color) -> list of surfaces for different alpha levels
+_PARTICLE_CACHE = {}
+_CACHE_MAX_SIZE = 32
+
+
+def _get_particle_surf(size, color):
+    """Get or create a cached particle surface for the given size and color."""
+    key = (size, color)
+    if key not in _PARTICLE_CACHE:
+        # Create surfaces for 16 alpha levels (0-255 step 16)
+        surfaces = []
+        for alpha_step in range(16):
+            alpha = alpha_step * 16
+            surf = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*color, alpha), (size, size), size)
+            surfaces.append(surf)
+        _PARTICLE_CACHE[key] = surfaces
+        # Simple cache eviction
+        if len(_PARTICLE_CACHE) > _CACHE_MAX_SIZE:
+            _PARTICLE_CACHE.pop(next(iter(_PARTICLE_CACHE)))
+    return _PARTICLE_CACHE[key]
+
+
 class Particle:
+    __slots__ = ('x', 'y', 'vx', 'vy', 'life', 'max_life', 'color', 'size', 'gravity', '_cached_surfaces', '_base_size')
+
     def __init__(self, x, y, vx, vy, life, color, size, gravity=400.0):
         self.x = x
         self.y = y
@@ -15,6 +40,8 @@ class Particle:
         self.color = color
         self.size = size
         self.gravity = gravity
+        self._base_size = size
+        self._cached_surfaces = _get_particle_surf(max(1, int(size)), color)
 
     def update(self, dt):
         self.vy += self.gravity * dt
@@ -25,10 +52,12 @@ class Particle:
     def draw(self, surface, cam_x):
         if self.life <= 0:
             return
-        alpha = int(255 * max(0.0, min(1.0, self.life / self.max_life)))
-        r = max(1, int(self.size * (0.4 + 0.6 * (self.life / self.max_life))))
-        surf = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-        pygame.draw.circle(surf, (*self.color, alpha), (r, r), r)
+        life_ratio = self.life / self.max_life
+        alpha_idx = int(life_ratio * 15)
+        if alpha_idx < 0:
+            return
+        r = max(1, int(self._base_size * (0.4 + 0.6 * life_ratio)))
+        surf = self._cached_surfaces[alpha_idx]
         surface.blit(surf, (int(self.x - cam_x - r), int(self.y - r)))
 
 

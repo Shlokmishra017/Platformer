@@ -1,5 +1,6 @@
 import math
 import os
+import pickle
 import random
 import sys
 
@@ -12,6 +13,14 @@ from settings import (FIREBALL_COOLDOWN, LEVEL_TIME, START_DELAY, STOMP_BOUNCE,
 from sprites import Coin, Door, Fireball, Flag, Flyer, Key, Player, Star, Walker
 
 BEST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "best_score.txt")
+SOUND_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sound_cache.pkl")
+
+# Cached surfaces
+_BACKGROUND_CACHE = {}
+_COIN_HUD_SURF = None
+_PANEL_CACHE = {}
+_VIGNETTE_SURF = None
+_FLASH_SURF = None
 
 
 def load_best():
@@ -28,6 +37,79 @@ def save_best(value):
             f.write(str(value))
     except OSError:
         pass
+
+
+def _load_sound_cache():
+    try:
+        with open(SOUND_CACHE_FILE, "rb") as f:
+            return pickle.load(f)
+    except (OSError, pickle.PickleError, EOFError):
+        return None
+
+
+def _save_sound_cache(data):
+    try:
+        with open(SOUND_CACHE_FILE, "wb") as f:
+            pickle.dump(data, f)
+    except OSError:
+        pass
+
+
+def _get_background(theme_name, w, h):
+    """Get or create cached background gradient surface."""
+    key = (theme_name, w, h)
+    if key not in _BACKGROUND_CACHE:
+        theme = THEMES[theme_name]
+        surf = pygame.Surface((w, h))
+        for i in range(h):
+            t = i / h
+            r = int(theme["sky_top"][0] + (theme["sky_bot"][0] - theme["sky_top"][0]) * t)
+            g = int(theme["sky_top"][1] + (theme["sky_bot"][1] - theme["sky_top"][1]) * t)
+            b = int(theme["sky_top"][2] + (theme["sky_bot"][2] - theme["sky_top"][2]) * t)
+            pygame.draw.line(surf, (r, g, b), (0, i), (w, i))
+        _BACKGROUND_CACHE[key] = surf
+    return _BACKGROUND_CACHE[key]
+
+
+def _get_coin_hud():
+    """Get or create cached coin HUD surface."""
+    global _COIN_HUD_SURF
+    if _COIN_HUD_SURF is None:
+        _COIN_HUD_SURF = pygame.Surface((24, 30), pygame.SRCALPHA)
+        Coin(12, 15).draw(_COIN_HUD_SURF, -12)
+    return _COIN_HUD_SURF
+
+
+def _get_panel(w, h):
+    """Get or create cached panel surface."""
+    key = (w, h)
+    if key not in _PANEL_CACHE:
+        panel = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (0, 0, 0, 170), panel.get_rect(), border_radius=14)
+        _PANEL_CACHE[key] = panel
+    return _PANEL_CACHE[key]
+
+
+def _get_vignette(w, h):
+    """Get or create cached vignette surface."""
+    global _VIGNETTE_SURF
+    if _VIGNETTE_SURF is None:
+        _VIGNETTE_SURF = pygame.Surface((w, h), pygame.SRCALPHA)
+        cx, cy = w // 2, h // 2
+        max_r = max(w, h)
+        for r in range(max_r, 0, -8):
+            alpha = int(90 * (1.0 - r / max_r) ** 1.5)
+            pygame.draw.circle(_VIGNETTE_SURF, (0, 0, 0, alpha), (cx, cy), r, 8)
+    return _VIGNETTE_SURF
+
+
+def _get_flash_surf(w, h):
+    """Get or create cached flash surface."""
+    global _FLASH_SURF
+    if _FLASH_SURF is None:
+        _FLASH_SURF = pygame.Surface((w, h))
+        _FLASH_SURF.fill((255, 170, 170))
+    return _FLASH_SURF
 
 
 def draw_heart(surface, x, y, s=16, full=True):
@@ -68,25 +150,40 @@ class Game:
         self.load_level(0)
 
     def _make_sounds(self):
+        cache = _load_sound_cache()
         sounds = {}
         try:
             pygame.mixer.init()
-            sounds["jump"] = self._tone(720, 0.09, 0.3)
-            sounds["coin"] = self._tone(1320, 0.1, 0.4)
-            sounds["stomp"] = self._tone(220, 0.12, 0.5)
-            sounds["key"] = self._tone(990, 0.12, 0.4)
-            sounds["door"] = self._tone(520, 0.25, 0.5, descend=True)
-            sounds["die"] = self._tone(260, 0.5, 0.55, descend=True)
-            sounds["win"] = self._tone(880, 0.35, 0.5, square=True)
-            sounds["shoot"] = self._tone(620, 0.12, 0.35, descend=True)
-            sounds["hit"] = self._tone(340, 0.16, 0.45, descend=True)
-            sounds["dash"] = self._tone(980, 0.1, 0.3, square=True)
-            sounds["star"] = self._tone(1040, 0.22, 0.4, square=True)
+            if cache is not None:
+                # Recreate Sound objects from cached raw audio data
+                for name, audio_data in cache.items():
+                    sounds[name] = pygame.mixer.Sound(buffer=audio_data)
+                return sounds
+
+            # Generate sounds and cache raw audio data
+            raw_sounds = {}
+            sound_defs = [
+                ("jump", 720, 0.09, 0.3, False, False),
+                ("coin", 1320, 0.1, 0.4, False, False),
+                ("stomp", 220, 0.12, 0.5, False, False),
+                ("key", 990, 0.12, 0.4, False, False),
+                ("door", 520, 0.25, 0.5, True, False),
+                ("die", 260, 0.5, 0.55, True, False),
+                ("win", 880, 0.35, 0.5, False, True),
+                ("shoot", 620, 0.12, 0.35, True, False),
+                ("hit", 340, 0.16, 0.45, True, False),
+                ("dash", 980, 0.1, 0.3, False, True),
+                ("star", 1040, 0.22, 0.4, False, True),
+            ]
+            for name, freq, duration, volume, descend, square in sound_defs:
+                raw_sounds[name] = self._tone_raw(freq, duration, volume, descend, square)
+                sounds[name] = pygame.mixer.Sound(buffer=raw_sounds[name])
+            _save_sound_cache(raw_sounds)
         except pygame.error:
             pass
         return sounds
 
-    def _tone(self, freq, duration, volume, descend=False, square=False):
+    def _tone_raw(self, freq, duration, volume, descend=False, square=False):
         import array
 
         sample_rate = 22050
@@ -101,7 +198,7 @@ class Game:
             else:
                 wave = math.sin(2 * math.pi * f * t)
             samples.append(int(wave * 32767 * envelope * 0.5))
-        return pygame.mixer.Sound(buffer=samples.tobytes())
+        return samples.tobytes()
 
     def _play(self, name):
         s = self.sounds.get(name)
@@ -446,51 +543,61 @@ class Game:
 
     def draw_tiles(self, theme):
         cam = self.cam_x
-        tx0 = max(0, int(cam) // TILE - 1)
-        tx1 = min(len(self.level.grid[0]), (int(cam) + WIDTH) // TILE + 2)
-        for ty in range(len(self.level.grid)):
+        icam = int(cam)
+        tx0 = max(0, icam // TILE - 1)
+        tx1 = min(len(self.level.grid[0]), (icam + WIDTH) // TILE + 2)
+        grid = self.level.grid
+        solid_color = theme["solid"]
+        solid_top_color = theme["solid_top"]
+        platform_color = theme["platform"]
+        spike_color = theme["spike"]
+        dark_edge_45 = (max(0, solid_color[0] - 45), max(0, solid_color[1] - 45), max(0, solid_color[2] - 45))
+        dark_edge_70 = (max(0, solid_color[0] - 70), max(0, solid_color[1] - 70), max(0, solid_color[2] - 70))
+        platform_top = (95, 68, 42)
+        platform_bot = (60, 40, 25)
+        spike_outline = (80, 80, 90)
+        top_accent = (30, 60, 30)
+
+        for ty in range(len(grid)):
+            row = grid[ty]
             for tx in range(tx0, tx1):
-                x = tx * TILE - int(cam)
+                x = tx * TILE - icam
                 y = ty * TILE
-                c = self.level.grid[ty][tx]
+                c = row[tx]
                 if c == "#":
                     # subtle per-tile shade variation so slabs don't look flat
                     shade = ((tx * 7 + ty * 13) % 5 - 2) * 6
-                    base = tuple(max(0, min(255, c + shade)) for c in theme["solid"])
+                    sr = max(0, min(255, solid_color[0] + shade))
+                    sg = max(0, min(255, solid_color[1] + shade))
+                    sb = max(0, min(255, solid_color[2] + shade))
+                    base = (sr, sg, sb)
                     pygame.draw.rect(self.screen, base, (x, y, TILE, TILE))
                     # depth: darker bottom edge
-                    edge = tuple(max(0, c - 45) for c in base)
-                    pygame.draw.rect(self.screen, edge, (x, y + TILE - 5, TILE, 5))
+                    pygame.draw.rect(self.screen, dark_edge_45, (x, y + TILE - 5, TILE, 5))
                     # outline so individual tiles read as blocks
-                    outline = tuple(max(0, c - 70) for c in base)
-                    pygame.draw.rect(self.screen, outline, (x, y, TILE, TILE), 1)
-                    if self.level.tile(tx, ty - 1) != 1:
-                        pygame.draw.rect(self.screen, theme["solid_top"],
-                                         (x, y, TILE, 9))
-                        pygame.draw.rect(self.screen, (30, 60, 30),
-                                         (x, y + 8, TILE, 2))
+                    pygame.draw.rect(self.screen, dark_edge_70, (x, y, TILE, TILE), 1)
+                    # Check tile above inline
+                    above_ty = ty - 1
+                    if above_ty < 0 or above_ty >= len(grid) or grid[above_ty][tx] != "#":
+                        pygame.draw.rect(self.screen, solid_top_color, (x, y, TILE, 9))
+                        pygame.draw.rect(self.screen, top_accent, (x, y + 8, TILE, 2))
                 elif c == "=":
-                    pygame.draw.rect(self.screen, theme["platform"],
-                                     (x, y, TILE, 16))
-                    pygame.draw.rect(self.screen, (95, 68, 42),
-                                     (x, y, TILE, 3))
-                    pygame.draw.rect(self.screen, (60, 40, 25),
-                                     (x, y + 14, TILE, 2))
+                    pygame.draw.rect(self.screen, platform_color, (x, y, TILE, 16))
+                    pygame.draw.rect(self.screen, platform_top, (x, y, TILE, 3))
+                    pygame.draw.rect(self.screen, platform_bot, (x, y + 14, TILE, 2))
                 elif c == "^":
-                    pygame.draw.polygon(self.screen, theme["spike"],
+                    pygame.draw.polygon(self.screen, spike_color,
                                         [(x + 4, y + TILE), (x + TILE // 2, y + 4),
                                          (x + TILE - 4, y + TILE)])
-                    pygame.draw.polygon(self.screen, (80, 80, 90),
+                    pygame.draw.polygon(self.screen, spike_outline,
                                         [(x + 8, y + TILE), (x + TILE // 2, y + 10),
                                          (x + TILE - 8, y + TILE)], 1)
 
     def draw_background(self, theme):
-        for i in range(HEIGHT):
-            t = i / HEIGHT
-            r = int(theme["sky_top"][0] + (theme["sky_bot"][0] - theme["sky_top"][0]) * t)
-            g = int(theme["sky_top"][1] + (theme["sky_bot"][1] - theme["sky_top"][1]) * t)
-            b = int(theme["sky_top"][2] + (theme["sky_bot"][2] - theme["sky_top"][2]) * t)
-            pygame.draw.line(self.screen, (r, g, b), (0, i), (WIDTH, i))
+        # Draw cached sky gradient
+        self.screen.blit(_get_background(self.level.theme, WIDTH, HEIGHT), (0, 0))
+
+        # Hills (parallax) - these change with camera so can't be fully cached
         for factor, color, base_y, amp in ((0.4, theme["hill2"], HEIGHT - 60, 140),
                                             (0.6, theme["hill"], HEIGHT - 30, 170)):
             for i in range(-1, 3):
@@ -570,9 +677,8 @@ class Game:
         surf = self.font_tiny.render(name, True, (255, 255, 255))
         self.screen.blit(surf, (12, HEIGHT - 24))
 
-        coin_surf = pygame.Surface((24, 30), pygame.SRCALPHA)
-        Coin(12, 15).draw(coin_surf, -12)
-        self.screen.blit(coin_surf, (WIDTH // 2 - 60, 6))
+        # Use cached coin HUD surface
+        self.screen.blit(_get_coin_hud(), (WIDTH // 2 - 60, 6))
         self.draw_text(f"x {self.coins_collected}", self.font_small, (255, 255, 255),
                        (WIDTH // 2 - 12, 24))
 
@@ -594,8 +700,7 @@ class Game:
                        (WIDTH - 130, 76))
 
     def draw_panel(self, center, w, h):
-        panel = pygame.Surface((w, h), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (0, 0, 0, 170), panel.get_rect(), border_radius=14)
+        panel = _get_panel(w, h)
         self.screen.blit(panel, (center[0] - w // 2, center[1] - h // 2))
 
     def draw_text(self, text, font, color, center):
@@ -706,20 +811,13 @@ class Game:
             fade_surf.set_alpha(int(self.transition_alpha))
             self.screen.blit(fade_surf, (0, 0))
 
-        # vignette — darkened corners focus attention on the action
-        vignette = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        cx, cy = WIDTH // 2, HEIGHT // 2
-        max_r = max(WIDTH, HEIGHT)
-        for r in range(max_r, 0, -8):
-            alpha = int(90 * (1.0 - r / max_r) ** 1.5)
-            pygame.draw.circle(vignette, (0, 0, 0, alpha), (cx, cy), r, 8)
-        self.screen.blit(vignette, (0, 0))
+        # vignette — darkened corners focus attention on the action (cached)
+        self.screen.blit(_get_vignette(WIDTH, HEIGHT), (0, 0))
 
-        # damage flash — full screen tint that fades after taking damage
+        # damage flash — full screen tint that fades after taking damage (cached surface)
         if self.flash > 0:
             alpha = int(220 * (self.flash / 0.5))
-            flash_surf = pygame.Surface((WIDTH, HEIGHT))
-            flash_surf.fill((255, 170, 170))
+            flash_surf = _get_flash_surf(WIDTH, HEIGHT)
             flash_surf.set_alpha(alpha)
             self.screen.blit(flash_surf, (0, 0))
 

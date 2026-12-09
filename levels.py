@@ -77,34 +77,43 @@ class Level:
         self._scan()
 
     def _scan(self):
-        for y, row in enumerate(self.grid):
-            for x, c in enumerate(row):
-                cx = x * TILE + TILE // 2
-                if c == "P":
-                    self.player_start = (cx, (y + 1) * TILE)
-                elif c == "C":
-                    self.coins.append((cx, y * TILE + TILE // 2))
-                elif c == "E":
-                    self.enemies.append(("walker", cx, (y + 1) * TILE))
-                elif c == "M":
-                    self.enemies.append(("flyer", cx, y * TILE + TILE // 2))
-                elif c == "K":
-                    self.key = (cx, y * TILE + TILE // 2)
-                elif c == "S":
-                    self.star = (cx, y * TILE + TILE // 2)
-                elif c == "D":
-                    self.door_tiles.append((x, y))
-                elif c == "F":
-                    self.flag = (cx, y * TILE + TILE // 2)
-                elif c == "^":
-                    self.spike_rects.append(pygame.Rect(x * TILE + 2, y * TILE, TILE - 4, TILE))
-
-        # dynamic platforms and falling planks occupy runs of tiles
+        # Single pass: scan for entities and dynamic platforms/planks
         for y, row in enumerate(self.grid):
             x = 0
             while x < len(row):
                 c = row[x]
-                if c in ("~", "|"):
+                cx = x * TILE + TILE // 2
+
+                # Static entities
+                if c == "P":
+                    self.player_start = (cx, (y + 1) * TILE)
+                    x += 1
+                elif c == "C":
+                    self.coins.append((cx, y * TILE + TILE // 2))
+                    x += 1
+                elif c == "E":
+                    self.enemies.append(("walker", cx, (y + 1) * TILE))
+                    x += 1
+                elif c == "M":
+                    self.enemies.append(("flyer", cx, y * TILE + TILE // 2))
+                    x += 1
+                elif c == "K":
+                    self.key = (cx, y * TILE + TILE // 2)
+                    x += 1
+                elif c == "S":
+                    self.star = (cx, y * TILE + TILE // 2)
+                    x += 1
+                elif c == "D":
+                    self.door_tiles.append((x, y))
+                    x += 1
+                elif c == "F":
+                    self.flag = (cx, y * TILE + TILE // 2)
+                    x += 1
+                elif c == "^":
+                    self.spike_rects.append(pygame.Rect(x * TILE + 2, y * TILE, TILE - 4, TILE))
+                    x += 1
+                # Dynamic platforms (~ horizontal, | vertical)
+                elif c in ("~", "|"):
                     x1 = x
                     while x1 + 1 < len(row) and row[x1 + 1] == c:
                         x1 += 1
@@ -118,6 +127,7 @@ class Level:
                     for i in range(x, x1 + 1):
                         row[i] = "."
                     x = x1 + 1
+                # Falling planks
                 elif c == "-":
                     x1 = x
                     while x1 + 1 < len(row) and row[x1 + 1] == "-":
@@ -133,11 +143,14 @@ class Level:
     def tile(self, tx, ty):
         if tx < 0 or tx >= len(self.grid[0]) or ty < 0 or ty >= len(self.grid):
             return AIR
-        c = self.grid[ty][tx]
-        return LEGEND.get(c, AIR)
+        return LEGEND.get(self.grid[ty][tx], AIR)
 
     def solid(self, tx, ty):
-        return self.tile(tx, ty) == SOLID or self.grid[ty][tx] == "D"
+        # Inline the tile check to avoid function call overhead
+        if tx < 0 or tx >= len(self.grid[0]) or ty < 0 or ty >= len(self.grid):
+            return False
+        c = self.grid[ty][tx]
+        return LEGEND.get(c, AIR) == SOLID or c == "D"
 
     def clear_door(self):
         for tx, ty in self.door_tiles:
